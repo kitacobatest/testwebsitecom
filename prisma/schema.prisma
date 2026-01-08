@@ -1,0 +1,409 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("POSTGRES_PRISMA_URL")
+  directUrl = env("POSTGRES_URL_NON_POOLING")
+}
+
+// ==================== ENUMS ====================
+
+enum UserRole {
+  CUSTOMER
+  ADMIN
+  SUPERADMIN
+}
+
+enum OrderStatus {
+  PENDING
+  WAITING_CONFIRMATION
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+  REUPLOAD_REQUIRED
+  REFUND_REQUIRED
+  REFUND_PROCESSING
+  REFUND_REJECTED
+}
+
+enum AuctionStatus {
+  UPCOMING
+  ACTIVE
+  ENDED
+  SOLD
+}
+
+enum FlashSaleStatus {
+  UPCOMING
+  ACTIVE
+  ENDED
+  SOLD_OUT
+}
+
+enum ReservationType {
+  PRODUCT
+  FLASHSALE
+  AUCTION
+}
+
+enum ReservationStatus {
+  ACTIVE
+  COMPLETED
+  EXPIRED
+  CANCELLED
+}
+
+enum VoucherType {
+  PERCENTAGE
+  FIXED_AMOUNT
+  FREE_SHIPPING
+}
+
+// ==================== MODELS ====================
+
+model User {
+  id           String    @id @default(cuid())
+  name         String?
+  email        String    @unique
+  password     String?
+  provider     String?
+  providerId   String?
+  avatar       String?
+  phone        String?
+  dateOfBirth  DateTime?
+  gender       String?
+  preferences  Json?
+  role         String    @default("customer") // "customer", "admin", "superadmin"
+  isVerified   Boolean   @default(false)
+  isActive     Boolean   @default(true)
+  deletedAt    DateTime?
+  tempPassword String?   // Temporary password for admin reset
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  // Relations
+  addresses    Address[]
+  orders       Order[]
+  bids         Bid[]
+  cart         Cart?    // One-to-one relation with Cart (user can have only one cart)
+  reviews      Review[]
+  notificationReads NotificationRead[]
+  stockReservations StockReservation[]
+  voucherUsages VoucherUsage[]
+}
+
+model Address {
+  id         String   @id @default(cuid())
+  userId     String
+  name       String
+  provinceId String
+  cityId     String
+  districtId String
+  villageId  String
+  street     String
+  rtRwBlock  String
+  postalCode String
+  isDefault  Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  label      String?
+  notes      String?
+  phone      String
+
+  // Relations
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  orders     Order[]  // Addresses can be used in multiple orders
+
+  @@index([userId])
+}
+
+model Product {
+  id          String   @id @default(cuid())
+  name        String
+  description String
+  image       String
+  originalPrice Decimal
+  quantityAvailable Int
+  weight      Int      // Weight in grams
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  // Relations
+  auctions    Auction[]
+  flashSales  FlashSale[]
+  orderItems  OrderItem[]
+  cartItems   CartItem[]  // Back-reference to cart items that include this product
+  reviews     Review[]
+  stockReservations StockReservation[]
+}
+
+model Auction {
+  id          String   @id @default(cuid())
+  productId   String
+  minBid      Decimal
+  maxBid      Decimal?
+  startDate   DateTime
+  endDate     DateTime
+  currentBid  Decimal?
+  bidCount    Int      @default(0)
+  status      String   @default("active") // "upcoming", "active", "ended", "sold"
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  // Relations
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  bids        Bid[]
+
+  @@index([productId])
+  @@index([status, endDate])
+}
+
+model Bid {
+  id          String   @id @default(cuid())
+  auctionId   String
+  userId      String
+  amount      Decimal
+  createdAt   DateTime @default(now())
+  // Relations
+  auction     Auction  @relation(fields: [auctionId], references: [id], onDelete: Cascade)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([auctionId])
+  @@index([userId])
+}
+
+model FlashSale {
+  id                  String   @id @default(cuid())
+  productId           String
+  flashSalePrice      Decimal
+  startDate           DateTime
+  endDate             DateTime
+  limitedQuantity     Int
+  sold                Int      @default(0)
+  status              String   @default("active") // "upcoming", "active", "ended", "sold-out"
+  maxOrderQuantity    Int?     // Maximum quantity a single user can order
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+  // Relations
+  product             Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  cartItems           CartItem[]  // Back-reference to cart items that include this flash sale product
+  stockReservations   StockReservation[]
+
+  @@index([productId])
+  @@index([status, startDate, endDate])
+}
+
+model Order {
+  id              String       @id @default(cuid())
+  displayId       String?      @unique
+  userId          String
+  status          String       @default("Pending") // Pending, Processing, Shipped, Delivered, Cancelled, etc.
+  totalAmount     Decimal
+  paymentProof    String?      // URL or identifier for payment proof image
+  shippingCode    String?      // Tracking number
+  shippingName    String?      // Courier service name (JNE, JNT, SiCepat, etc.)
+  shippingCost    Decimal?
+  shippingCity    String?
+  addressId       String
+  voucherId       String?      // Applied voucher reference
+  discount        Decimal?     @default(0) // Discount amount from voucher
+  expiresAt       DateTime?    // When the order expires if not paid
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+  // Relations
+  user            User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+  address         Address      @relation(fields: [addressId], references: [id], onDelete: Restrict)
+  voucher         Voucher?     @relation(fields: [voucherId], references: [id], onDelete: SetNull)
+  orderItems      OrderItem[]
+  refundDetails   RefundDetails[]
+  reviews         Review[]
+
+  @@index([userId])
+  @@index([status])
+  @@index([createdAt])
+  @@index([expiresAt])
+  @@index([displayId])
+}
+
+model OrderItem {
+  id          String   @id @default(cuid())
+  orderId     String
+  productId   String
+  quantity    Int
+  price       Decimal  // Price at time of purchase
+  // Relations
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product     Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([productId])
+}
+
+model Cart {
+  id          String    @id @default(cuid())
+  userId      String    @unique  // Each user can only have one cart
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  // Relations
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items       CartItem[]
+}
+
+model CartItem {
+  id              String   @id @default(cuid())
+  cartId          String
+  productId       String
+  quantity        Int      // Quantity in the cart
+  price           Decimal  // Price at the time it was added to cart (for flash sale items, this would be flash sale price)
+  flashSaleId     String?  // Optional - if this item was added from a flash sale
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  // Relations
+  cart            Cart     @relation(fields: [cartId], references: [id], onDelete: Cascade)
+  product         Product  @relation(fields: [productId], references: [id], onDelete: Restrict)
+  flashSale       FlashSale? @relation(fields: [flashSaleId], references: [id], onDelete: Restrict)
+
+  @@index([cartId])
+  @@index([productId])
+}
+
+model ShippingOption {
+  id        String   @id @default(cuid())
+  cityId    String   // Destination city ID that connects to Address.cityId
+  cost      Decimal  // Cost per kg
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model RefundDetails {
+  id              String   @id @default(cuid())
+  orderId         String
+  reason          String
+  processedDate   DateTime
+  bankName        String?
+  accountNumber   String?
+  accountName     String?
+  refundedDate    DateTime?
+  refundProof     String?  // URL or base64 string of refund proof image
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  // Relations
+  order           Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+}
+
+model GeneralSettings {
+  id              String   @id @default(cuid())
+  bannerEnabled   Boolean  @default(false)
+  bannerImage     String?  // Base64 or URL
+  paymentTimeLimit Int     @default(5)  // in minutes
+  businessAddress String?
+  businessEmail   String?  // Email for business contact
+  businessLogoUrl String?  // Logo URL or base64 for shipping label
+  printSize       String   @default("a4")  // "a4" or other sizes
+  theme           String   @default("light") // Global theme setting
+  heroTagline     String?  // Main hero tagline on homepage
+  heroSubtitle    String?  // Hero subtitle/description on homepage
+  bankName        String?  // Bank name for payments
+  accountNumber   String?  // Bank account number
+  accountName     String?  // Bank account holder name
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
+model Review {
+  id        String   @id @default(cuid())
+  userId    String
+  productId String
+  orderId   String?  // Optional - links review to specific order (allows multiple reviews per product from different orders)
+  rating    Int
+  comment   String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product   Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  order     Order?   @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, productId, orderId]) // Allows one review per product per order
+  @@index([productId])
+  @@index([userId])
+  @@index([orderId])
+}
+
+// Stock reservation for FIFO locking - tracks locked inventory for checkout/auction winners
+model StockReservation {
+  id            String    @id @default(cuid())
+  userId        String
+  productId     String?
+  flashSaleId   String?
+  auctionId     String?
+  quantity      Int       @default(1)
+  type          String    // "product", "flashsale" or "auction"
+  status        String    @default("active") // "active", "completed", "expired", "cancelled"
+  expiresAt     DateTime  // When the reservation expires
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  user          User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product       Product?   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  flashSale     FlashSale? @relation(fields: [flashSaleId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([productId])
+  @@index([flashSaleId])
+  @@index([status, expiresAt])
+}
+
+model NotificationRead {
+  id              String   @id @default(cuid())
+  userId          String
+  notificationId  String   // The generated ID (e.g., "order-status-123")
+  readAt          DateTime @default(now())
+
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, notificationId]) // Prevent duplicate reads
+}
+
+// Voucher/Coupon system
+model Voucher {
+  id                String          @id @default(cuid())
+  code              String          @unique
+  description       String?
+  discountType      String          // "PERCENTAGE", "FIXED_AMOUNT", "FREE_SHIPPING"
+  discountValue     Decimal?        // Percentage (0-100) or fixed amount in Rupiah
+  minPurchase       Decimal?        // Minimum purchase amount required
+  maxDiscount       Decimal?        // Maximum discount amount (for percentage)
+  usageLimit        Int?            // Total number of times voucher can be used
+  usagePerUser      Int?            // Max uses per user
+  startDate         DateTime
+  endDate           DateTime
+  isActive          Boolean         @default(true)
+  flashSaleOnly     Boolean         @default(false)
+  auctionOnly       Boolean         @default(false)
+  regularOnly       Boolean         @default(false)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  
+  // Relations
+  voucherUsages     VoucherUsage[]
+  orders            Order[]
+}
+
+// Track voucher usage by users
+model VoucherUsage {
+  id          String   @id @default(cuid())
+  voucherId   String
+  userId      String
+  orderId     String?
+  usedAt      DateTime @default(now())
+  
+  // Relations
+  voucher     Voucher  @relation(fields: [voucherId], references: [id], onDelete: Cascade)
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([voucherId])
+  @@index([userId])
+}
